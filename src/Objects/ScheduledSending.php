@@ -1,108 +1,108 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Oxemis\OxiMailing\Objects;
 
 use DateTime;
+use Oxemis\OxiMailing\Internal\Data;
 
 /**
- * This class is used to help developpers.
- * It is mapped with the JSON returned by the API.
+ * A sending scheduled for later, not sent yet.
+ *
+ * @see https://api.oximailing.com/doc/#/send/get_scheduled
  */
 class ScheduledSending extends ApiObject
 {
+    private string $sendingId = "";
+    private ?DateTime $scheduledDateTime = null;
+    private int $nbMails = 0;
+    private string $campaign = "";
+    private string $subject = "";
+    private string $from = "";
 
-    private string $sendingId;
-    private DateTime $scheduledDateTime;
-    private int $nbMails;
-    private string $campaign;
-    private string $subject;
-    private string $from;
+    protected function hydrate(Data $data): void
+    {
+        $this->sendingId = $data->string("SendingId");
+        $this->scheduledDateTime = $data->instant("ScheduledDateTime");
+        $this->nbMails = $data->int("NbMails");
+        $this->campaign = $data->string("Campaign");
+        $this->subject = $data->string("Subject");
+        $this->from = $data->string("From");
+    }
 
     /**
-     * Get the internal ID of the sending.
-     *
-     * @return string
+     * Internal ID of the sending, as a string (historical type; see getSendingIdAsInt()).
+     * Pass it to SendAPI::deleteScheduled() to cancel the sending.
      */
     public function getSendingId(): string
     {
         return $this->sendingId;
     }
 
-    protected function setSendingId(string $sendingId): void
+    /** Internal ID of the sending, as an integer. */
+    public function getSendingIdAsInt(): int
     {
-        $this->sendingId = $sendingId;
+        return (int)$this->sendingId;
     }
 
-    /**
-     * Get the scheduled date and time.
-     *
-     * @return DateTime
-     */
-    public function getScheduledDateTime(): DateTime
+    protected function setSendingId(int|string|null $sendingId): void
+    {
+        $this->sendingId = (string)($sendingId ?? "");
+    }
+
+    /** Date and time at which the sending will start (null if unknown). */
+    public function getScheduledDateTime(): ?DateTime
     {
         return $this->scheduledDateTime;
     }
 
-    protected function setScheduledDateTime(string $scheduledDateTime): void
+    protected function setScheduledDateTime(?string $scheduledDateTime): void
     {
-        $this->scheduledDateTime = new DateTime($scheduledDateTime);
+        $this->scheduledDateTime = Data::parseInstant($scheduledDateTime);
     }
 
-    /**
-     * Get the name of the campaign associated with the sending.
-     *
-     * @return string
-     */
+    /** Name of the campaign given when sending ("" if none). */
     public function getCampaign(): string
     {
         return $this->campaign;
     }
 
-    protected function setCampaign(string $campaign): void
+    protected function setCampaign(?string $campaign): void
     {
-        $this->campaign = $campaign;
+        $this->campaign = $campaign ?? "";
     }
 
-    /**
-     * Get the number of emails associated with the sending.
-     * @return int
-     */
+    /** Number of emails of the sending. */
     public function getNbMails(): int
     {
         return $this->nbMails;
     }
 
-    protected function setNbMails(int $nbMails): void
+    protected function setNbMails(?int $nbMails): void
     {
-        $this->nbMails = $nbMails;
+        $this->nbMails = $nbMails ?? 0;
     }
 
-    /**
-     * Get the subject of the message.
-     * @return string
-     */
+    /** Subject of the message. */
     public function getSubject(): string
     {
         return $this->subject;
     }
 
-    protected function setSubject(string $subject): void
+    protected function setSubject(?string $subject): void
     {
-        $this->subject = $subject;
+        $this->subject = $subject ?? "";
     }
 
-    /**
-     * Get the from mail of the message.
-     * @return string
-     */
+    /** Sender address of the message. */
     public function getFrom(): string
     {
         return $this->from;
     }
 
-    protected function setFrom(string $from): void
+    protected function setFrom(?string $from): void
     {
-        $this->from = $from;
+        $this->from = $from ?? "";
     }
-
 }
