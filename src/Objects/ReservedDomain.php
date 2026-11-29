@@ -1,81 +1,99 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Oxemis\OxiMailing\Objects;
 
 use DateTime;
+use Oxemis\OxiMailing\Internal\Data;
 
 /**
- * This class is used to help developpers.
- * It is mapped with the JSON returned by the API.
+ * A domain name bought through OxiMailing, fully managed (and authenticated) by our team.
+ *
+ * @see https://api.oximailing.com/doc/#/domains/get_domains_reserved
  */
 class ReservedDomain extends ApiObject
 {
+    private string $domain = "";
+    private string $emailRedirection = "";
+    private string $webRedirection = "";
+    private ?DateTime $createdAt = null;
+    private ?DateTime $expirationDate = null;
+    private bool $ready = false;
 
-    private string $domain;
-    private string $emailRedirection;
-    private string $webRedirection;
-    private DateTime $createdAt;
-    private DateTime $expirationDate;
-    private bool $ready;
+    protected function hydrate(Data $data): void
+    {
+        $this->domain = $data->string("Domain");
+        $this->emailRedirection = $data->string("EmailRedirection");
+        $this->webRedirection = $data->string("WebRedirection");
+        $this->createdAt = $data->instant("CreatedAt");
+        $this->expirationDate = $data->instant("ExpirationDate");
+        $this->ready = $data->bool("Ready");
+    }
 
+    /** Domain name. */
     public function getDomain(): string
     {
         return $this->domain;
     }
 
-    public function setDomain(string $domain): void
+    public function setDomain(?string $domain): void
     {
-        $this->domain = $domain;
+        $this->domain = $domain ?? "";
     }
 
+    /** Address where the messages sent to "contact@[domain]" are redirected. */
     public function getEmailRedirection(): string
     {
         return $this->emailRedirection;
     }
 
-    public function setEmailRedirection(string $emailRedirection): void
+    public function setEmailRedirection(?string $emailRedirection): void
     {
-        $this->emailRedirection = $emailRedirection;
+        $this->emailRedirection = $emailRedirection ?? "";
     }
 
+    /** URL where the visitors of https://[domain] are redirected. */
     public function getWebRedirection(): string
     {
         return $this->webRedirection;
     }
 
-    public function setWebRedirection(string $webRedirection): void
+    public function setWebRedirection(?string $webRedirection): void
     {
-        $this->webRedirection = $webRedirection;
+        $this->webRedirection = $webRedirection ?? "";
     }
 
-    public function getCreatedAt(): DateTime
+    /** Creation date of the domain (null if unknown). */
+    public function getCreatedAt(): ?DateTime
     {
         return $this->createdAt;
     }
 
-    public function setCreatedAt(string $createdAt): void
+    public function setCreatedAt(?string $createdAt): void
     {
-        $this->createdAt = new DateTime($createdAt);
+        $this->createdAt = Data::parseInstant($createdAt);
     }
 
-    public function getExpirationDate(): DateTime
+    /** Expiration date of the domain (null if unknown). */
+    public function getExpirationDate(): ?DateTime
     {
         return $this->expirationDate;
     }
 
-    public function setExpirationDate(string $expirationDate): void
+    public function setExpirationDate(?string $expirationDate): void
     {
-        $this->expirationDate = new DateTime($expirationDate);
+        $this->expirationDate = Data::parseInstant($expirationDate);
     }
 
+    /** True when the domain can be used (false while it is being created, or once it has expired). */
     public function isReady(): bool
     {
         return $this->ready;
     }
 
-    public function setReady(bool $ready): void
+    public function setReady(?bool $ready): void
     {
-        $this->ready = $ready;
+        $this->ready = $ready ?? false;
     }
-
 }

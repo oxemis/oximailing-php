@@ -1,170 +1,258 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Oxemis\OxiMailing\Objects;
 
 use DateTime;
-use stdClass;
+use Oxemis\OxiMailing\Internal\Data;
 
 /**
- * This class is used to help developpers.
- * It is mapped with the JSON returned by the API.
+ * Information about your OxiMailing account (answer of GET /user).
+ *
+ * Calendar days (getCreditsValidBefore(), getSubscriptionValidFrom(), getSubscriptionValidBefore())
+ * are returned at 00:00, Paris time, and are the last (or first) day of validity, included.
+ *
+ * @see https://api.oximailing.com/doc/#/user/get_user
  */
 class User extends ApiObject
 {
+    /** Feature flag: recipients may carry their own attachments (Recipient::addAttachment()). */
+    public const FEATURE_RECIPIENT_ATTACHMENTS = "RecipientAttachments";
 
-    private string $companyName;
+    private string $companyName = "";
     private int $credits = 0;
+    private int $aiCredits = 0;
     private ?DateTime $creditsValidBefore = null;
-    private int $subcription = 0;
+    private ?int $dailyLimit = null;
+    /** @var list<string> */
+    private array $features = [];
+    private int $subscription = 0;
+    private ?DateTime $subscriptionValidFrom = null;
     private ?DateTime $subscriptionValidBefore = null;
-    private int $subcriptionUsedThisMonth = 0;
+    private int $subscriptionUsedThisMonth = 0;
     private ?int $subscriptionRenewDay = null;
     private ?string $dedicatedIp = null;
     private ?string $dedicatedDomain = null;
+    private ?DateTime $premiumValidBefore = null;
     private ?bool $smtpAccessActive = false;
     private ?string $smtpAccessServer = null;
+    private ?DateTime $scheduledMaintenanceStart = null;
+    private ?DateTime $scheduledMaintenanceEnd = null;
+    /** @var array<int, array{ID: string, Caption: string}> */
     private array $trackingAccounts = [];
 
-    /**
-     * Name of the company or the organization.
-     *
-     * @return string
-     */
+    protected function hydrate(Data $data): void
+    {
+        $this->companyName = $data->string("CompanyName");
+        $this->credits = $data->int("Credits");
+        $this->aiCredits = $data->int("AICredits");
+        $this->creditsValidBefore = $data->day("CreditsValidBefore");
+        $this->dailyLimit = $data->nullableInt("DailyLimit");
+        $this->features = $data->stringList("Features");
+        $this->subscription = $data->int("Subscription");
+        $this->subscriptionValidFrom = $data->day("SubscriptionValidFrom");
+        $this->subscriptionValidBefore = $data->day("SubscriptionValidBefore");
+        $this->subscriptionUsedThisMonth = $data->int("SubscriptionUsedThisMonth");
+        $this->subscriptionRenewDay = $data->nullableInt("SubscriptionRenewDay");
+        $this->dedicatedIp = self::emptyToNull($data->nullableString("DedicatedIp"));
+        $this->dedicatedDomain = self::emptyToNull($data->nullableString("DedicatedDomain"));
+        $this->premiumValidBefore = $data->dayOrInstant("PremiumValidBefore");
+
+        $smtp = $data->data("SMTPAccess");
+        $this->smtpAccessActive = $smtp->bool("Active");
+        $this->smtpAccessServer = $this->smtpAccessActive ? self::emptyToNull($smtp->nullableString("Server")) : null;
+
+        $maintenance = $data->data("ScheduledMaintenance");
+        $this->scheduledMaintenanceStart = $maintenance->instant("Start");
+        $this->scheduledMaintenanceEnd = $maintenance->instant("End");
+
+        $this->trackingAccounts = [];
+        foreach ($data->dataList("TrackingAccounts") as $account) {
+            $this->trackingAccounts[] = ["ID" => $account->string("ID"), "Caption" => $account->string("Caption")];
+        }
+    }
+
+    /** Name of the company or the organization. */
     public function getCompanyName(): string
     {
         return $this->companyName;
     }
 
-    protected function setCompanyName(string $companyName): void
+    protected function setCompanyName(?string $companyName): void
     {
-        $this->companyName = $companyName;
+        $this->companyName = $companyName ?? "";
     }
 
-    /**
-     * Number of remaining on demand credits.
-     *
-     * @return int
-     */
+    /** Number of remaining pay-as-you-go credits (1 credit = 1 email). */
     public function getCredits(): int
     {
         return $this->credits;
     }
 
-    protected function setCredits(int $credits): void
+    protected function setCredits(?int $credits): void
     {
-        $this->credits = $credits;
+        $this->credits = $credits ?? 0;
     }
 
-    /**
-     * Expiration date of the remaining credit.
-     *
-     * @return DateTime|null
-     */
+    /** Number of remaining AI credits (AI features of the OxiMailing applications). */
+    public function getAICredits(): int
+    {
+        return $this->aiCredits;
+    }
+
+    /** Last day of validity of the pay-as-you-go credits, included (null if none). */
     public function getCreditsValidBefore(): ?DateTime
     {
         return $this->creditsValidBefore;
     }
 
-    protected function setCreditsValidBefore(string $creditsValidBefore): void
+    protected function setCreditsValidBefore(?string $creditsValidBefore): void
     {
-        $this->creditsValidBefore = new DateTime($creditsValidBefore);
+        $this->creditsValidBefore = Data::parseDay($creditsValidBefore);
+    }
+
+    /** Maximum number of emails that can be sent per day (null if not given by the API). */
+    public function getDailyLimit(): ?int
+    {
+        return $this->dailyLimit;
     }
 
     /**
-     * Number of credits in the active subscription (if any).
+     * Optional features of the API, to check before relying on them (see the FEATURE_* constants).
      *
-     * @return int
+     * @return list<string>
+     */
+    public function getFeatures(): array
+    {
+        return $this->features;
+    }
+
+    /** True if the API announces this feature (e.g. User::FEATURE_RECIPIENT_ATTACHMENTS). */
+    public function hasFeature(string $feature): bool
+    {
+        foreach ($this->features as $f) {
+            if (strcasecmp($f, $feature) === 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Monthly volume of the current or upcoming subscription (0 if none).
+     * Check getSubscriptionValidFrom() to know whether it has started.
+     */
+    public function getSubscription(): int
+    {
+        return $this->subscription;
+    }
+
+    /**
+     * @deprecated 1.2.0 Misspelled, use getSubscription(). This method always returned 0 before 1.2.0.
      */
     public function getSubcription(): int
     {
-        return $this->subcription;
+        return $this->getSubscription();
     }
 
-    protected function setSubcription(int $subcription): void
+    protected function setSubscription(?int $subscription): void
     {
-        $this->subcription = $subcription;
+        $this->subscription = $subscription ?? 0;
     }
 
     /**
-     * Subscription end date (if any).
-     *
-     * @return DateTime|null
+     * @deprecated 1.2.0 Misspelled, use setSubscription().
      */
+    protected function setSubcription(?int $subcription): void
+    {
+        $this->setSubscription($subcription);
+    }
+
+    /** First day of the subscription; null when it has already started (or when there is none). */
+    public function getSubscriptionValidFrom(): ?DateTime
+    {
+        return $this->subscriptionValidFrom;
+    }
+
+    /** Last day of the subscription, included (null if none). */
     public function getSubscriptionValidBefore(): ?DateTime
     {
         return $this->subscriptionValidBefore;
     }
 
-    protected function setSubscriptionValidBefore(string $subscriptionValidBefore): void
+    protected function setSubscriptionValidBefore(?string $subscriptionValidBefore): void
     {
-        $this->subscriptionValidBefore = new DateTime($subscriptionValidBefore);
+        $this->subscriptionValidBefore = Data::parseDay($subscriptionValidBefore);
+    }
+
+    /** Number of subscription credits used during the current monthly period. */
+    public function getSubscriptionUsedThisMonth(): int
+    {
+        return $this->subscriptionUsedThisMonth;
     }
 
     /**
-     * Number of credits used this month.
-     *
-     * @return int
+     * @deprecated 1.2.0 Misspelled, use getSubscriptionUsedThisMonth(). This method always returned 0 before 1.2.0.
      */
     public function getSubcriptionUsedThisMonth(): int
     {
-        return $this->subcriptionUsedThisMonth;
+        return $this->getSubscriptionUsedThisMonth();
     }
 
-    protected function setSubcriptionUsedThisMonth(int $subcriptionUsedThisMonth): void
+    protected function setSubscriptionUsedThisMonth(?int $subscriptionUsedThisMonth): void
     {
-        $this->subcriptionUsedThisMonth = $subcriptionUsedThisMonth;
+        $this->subscriptionUsedThisMonth = $subscriptionUsedThisMonth ?? 0;
     }
 
     /**
-     * Day of the month that generates the credit reset (this is the day on which your available credit is reset).
-     *
-     * @return int|null
+     * @deprecated 1.2.0 Misspelled, use setSubscriptionUsedThisMonth().
      */
+    protected function setSubcriptionUsedThisMonth(?int $subcriptionUsedThisMonth): void
+    {
+        $this->setSubscriptionUsedThisMonth($subcriptionUsedThisMonth);
+    }
+
+    /** Day of the month on which the subscription credits are reset (null if no subscription). */
     public function getSubscriptionRenewDay(): ?int
     {
         return $this->subscriptionRenewDay;
     }
 
-    protected function setSubscriptionRenewDay(int $subscriptionRenewDay): void
+    protected function setSubscriptionRenewDay(?int $subscriptionRenewDay): void
     {
         $this->subscriptionRenewDay = $subscriptionRenewDay;
     }
 
-    /**
-     * Dedicated IP Address (if you have a premium offer).
-     *
-     * @return string|null
-     */
+    /** Dedicated IP address (premium offer), null if none. */
     public function getDedicatedIp(): ?string
     {
         return $this->dedicatedIp;
     }
 
-    protected function setDedicatedIp(string $dedicatedIp): void
+    protected function setDedicatedIp(?string $dedicatedIp): void
     {
-        $this->dedicatedIp = $dedicatedIp;
+        $this->dedicatedIp = self::emptyToNull($dedicatedIp);
     }
 
-    /**
-     * Dedicated domain address (if you have a premium offer + dedicated server).
-     *
-     * @return string|null
-     */
+    /** Dedicated domain (premium offer with a dedicated server), null if none. */
     public function getDedicatedDomain(): ?string
     {
         return $this->dedicatedDomain;
     }
 
-    protected function setDedicatedDomain(string $dedicatedDomain): void
+    protected function setDedicatedDomain(?string $dedicatedDomain): void
     {
-        $this->dedicatedDomain = $dedicatedDomain;
+        $this->dedicatedDomain = self::emptyToNull($dedicatedDomain);
     }
 
-    /**
-     * True if SMTP access is activated.
-     *
-     * @return bool|null
-     */
+    /** Expiration date of the premium option (null if none). */
+    public function getPremiumValidBefore(): ?DateTime
+    {
+        return $this->premiumValidBefore;
+    }
+
+    /** True if the SMTP access (premium) is activated. */
     public function getSmtpAccessActive(): ?bool
     {
         return $this->smtpAccessActive;
@@ -175,11 +263,7 @@ class User extends ApiObject
         $this->smtpAccessActive = $smtpAccessActive;
     }
 
-    /**
-     * SMTP server to use in order to send emails (if SmtpAccessActive = true)
-     *
-     * @return string|null
-     */
+    /** SMTP server to use when the SMTP access is active (null otherwise). */
     public function getSmtpAccessServer(): ?string
     {
         return $this->smtpAccessServer;
@@ -190,39 +274,53 @@ class User extends ApiObject
         $this->smtpAccessServer = $smtpAccessServer;
     }
 
+    /** Start of the next scheduled maintenance of our services (null if none is planned). */
+    public function getScheduledMaintenanceStart(): ?DateTime
+    {
+        return $this->scheduledMaintenanceStart;
+    }
+
+    /** End of the next scheduled maintenance of our services (null if none is planned). */
+    public function getScheduledMaintenanceEnd(): ?DateTime
+    {
+        return $this->scheduledMaintenanceEnd;
+    }
+
     /**
-     * List of tracking accounts. Each item as "ID" (the tracking account ID)
-     * and "Caption" (the internal name of the account).
+     * Tracking accounts: each item has "ID" (the tracking account ID used in API calls) and
+     * "Caption" (its internal name). See also getTrackingAccountList().
      *
-     * @return array
+     * @return array<int, array{ID: string, Caption: string}>
      */
     public function getTrackingAccounts(): array
     {
         return $this->trackingAccounts;
     }
 
-    protected function setTrackingAccounts(array $trackingAccounts): void
+    /**
+     * Tracking accounts, as objects.
+     *
+     * @return list<TrackingAccount>
+     */
+    public function getTrackingAccountList(): array
     {
-        $this->trackingAccounts = $trackingAccounts;
+        $result = [];
+        foreach ($this->trackingAccounts as $account) {
+            $result[] = TrackingAccount::fromArray($account);
+        }
+        return $result;
     }
 
-    /** Mapping can't be done automatically cause the JSON structure has a sub part "ResultDetails" */
-    protected function myMapFromStdClass(stdClass $object)
+    /**
+     * @param array<int, array{ID: string, Caption: string}>|null $trackingAccounts
+     */
+    protected function setTrackingAccounts(?array $trackingAccounts): void
     {
-
-        if (property_exists($object, "SMTPAccess")) {
-            $this->setSmtpAccessActive($object->SMTPAccess->Active);
-            if ($object->SMTPAccess->Active) {
-                $this->setSmtpAccessServer($object->SMTPAccess->Server);
-            }
-        }
-
-        $list = [];
-        foreach ($object->TrackingAccounts as $trackingAccount) {
-            $list[] = ["ID" => $trackingAccount->ID, "Caption" => $trackingAccount->Caption];
-        }
-        $this->setTrackingAccounts($list);
-
+        $this->trackingAccounts = $trackingAccounts ?? [];
     }
 
+    private static function emptyToNull(?string $value): ?string
+    {
+        return (is_null($value) || trim($value) === "") ? null : $value;
+    }
 }

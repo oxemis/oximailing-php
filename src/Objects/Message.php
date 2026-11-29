@@ -1,19 +1,37 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Oxemis\OxiMailing\Objects;
 
 use DateTime;
 use DateTimeInterface;
 use Exception;
 use JsonSerializable;
+use Oxemis\OxiMailing\OxiMailingException;
 
+/**
+ * A message to send with SendAPI::send(), with its recipients and its options.
+ *
+ * Recipients are either named recipients (addRecipient(), addRecipientEmail()) or a contact
+ * list managed in OxiMailing (setList()), never both.
+ *
+ * Special links and attributes of the HTML:
+ * - href="#UNSUB#": unsubscribe link (the recipient is added to the unsubscribe list of the
+ *   tracking account); href="#UNSUBALL#": unsubscribe from all your tracking accounts;
+ * - href="#TRCKCONSENT#": link to the page where the recipient manages its consent to tracking
+ *   (legal requirement in France since July 2026, see setTrackingConsentCustomLink());
+ * - data-notrack="1" on a link: the link is not tracked (kept as is, the attribute is removed).
+ * These links require tracking: the API enables it when they are present.
+ *
+ * @see https://api.oximailing.com/doc/#/send/post_send
+ */
 class Message implements JsonSerializable
 {
-
     public const MESSAGE_FORMAT_HTML = "html";
     public const MESSAGE_FORMAT_TXT = "txt";
 
-    /** @var array<Recipient> List of recipients */
+    /** @var array<int, Recipient> List of recipients */
     private array $recipients = array();
     /** @var bool Allows duplicates in recipients list */
     private bool $allowDuplicates = false;
@@ -25,37 +43,47 @@ class Message implements JsonSerializable
     private bool $trackEmails = false;
     /** @var string Allows you to specify the tracking account you want to use (if not specified, the default account is used) */
     private string $trackingLogin = "";
-    /** @var array<string> List of CCs e-mails */
+    /** @var array<int, string> List of CCs e-mails */
     private array $cc = array();
-    /** @var array<string> List of Reply-To e-mails */
+    /** @var array<int, string> List of Reply-To e-mails */
     private array $replyTo = array();
-    /** @var array<string> List of BCCs e-mails */
+    /** @var array<int, string> List of BCCs e-mails */
     private array $bcc = array();
-    /** @var array<Attachment> Attachments of the message */
+    /** @var array<int, Attachment> Attachments of the message */
     private array $attachments = array();
-    /** @var array<Header> Custom headers of the message */
+    /** @var array<int, Header> Custom headers of the message */
     private array $customHeaders = array();
-    /** @var string The format of the message. Can be MESSAGE_FORMAT_HTML ou MESSAGE_FORMAT_TEXT */
+    /** @var string The format of the message. Can be MESSAGE_FORMAT_HTML ou MESSAGE_FORMAT_TXT */
     private string $format = Message::MESSAGE_FORMAT_HTML;
     /** @var string The HTML Message content */
     private string $htmlMessage = "";
-    /** @var array<InlineAttachment> Inline attachments of the message */
+    /** @var array<int, InlineAttachment> Inline attachments of the message */
     private array $inlineAttachments = array();
     /** @var string Sender email address */
-    private string $sender;
+    private string $sender = "";
     /** @var string Sender name */
-    private string $senderName;
+    private string $senderName = "";
     /** @var string Subject of the message */
     private string $subject = "";
     /** @var string The TEXT message content.
      *  If you set the HTML format and not the TEXT part, this one is automatically generated for you.
      */
     private string $txtMessage = "";
+    /** @var bool|null false to skip the unsubscribe list (premium), null = default of the API (true) */
+    private ?bool $useBlacklist = null;
+    /** @var bool force a new SendingId for this call */
+    private bool $newSending = false;
+    /** @var string URL of your own tracking-consent page */
+    private string $trackingConsentCustomLink = "";
+    /** @var int|null ID of the contact list to send to */
+    private ?int $listId = null;
+    /** @var string template of the display name of the contacts of the list */
+    private string $listNameTemplate = "";
 
     /**
      * Get the list of attachments.
      *
-     * @return Attachment[]
+     * @return array<int, Attachment>
      */
     public function getAttachments(): array
     {
@@ -63,9 +91,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Set this list of "Attachement"s as message attachments.
+     * Set this list of "Attachment"s as message attachments (sent to every recipient).
      *
-     * @param Attachment[] $attachments
+     * @param array<int, Attachment> $attachments
      * @return $this
      */
     public function setAttachments(array $attachments): Message
@@ -75,26 +103,36 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Add this file as attachment.
+     * Attaches this file to the message (sent to every recipient).
      * You can specify a different file name and force the file type if you need.
+     * To attach a file to one recipient only, see Recipient::addAttachment().
      *
-     * @param string $filePath
-     * @param string|null $fileName
-     * @param string|null $fileType
+     * @param string $filePath      Path of the file.
+     * @param string|null $fileName Name shown to the recipients (default: name of the file).
+     * @param string|null $fileType MIME type (default: detected).
+     * @return $this
+     * @throws Exception when the file doesn't exist or its type can't be detected
+     */
+    public function addAttachment(string $filePath, ?string $fileName = null, ?string $fileType = null): Message
+    {
+        $this->attachments[] = new Attachment($filePath, $fileName, $fileType);
+        return $this;
+    }
+
+    /**
+     * @deprecated 1.2.0 Misspelled, use addAttachment().
      * @return $this
      * @throws Exception
      */
-    public function addAtachement(string $filePath, string $fileName = null, string $fileType = null): Message
+    public function addAtachement(string $filePath, ?string $fileName = null, ?string $fileType = null): Message
     {
-        $a = new Attachment($filePath, $fileName, $fileType);
-        $this->attachments[] = $a;
-        return $this;
+        return $this->addAttachment($filePath, $fileName, $fileType);
     }
 
     /**
      * Get the list of custom headers
      *
-     * @return Header[]
+     * @return array<int, Header>
      */
     public function getCustomHeaders(): array
     {
@@ -104,7 +142,7 @@ class Message implements JsonSerializable
     /**
      * Set the list of "Header"s objects as custom headers.
      *
-     * @param Header[] $customHeaders
+     * @param array<int, Header> $customHeaders
      * @return $this
      */
     public function setCustomHeaders(array $customHeaders): Message
@@ -114,10 +152,13 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Add this custom header to the message.
+     * Adds a custom header to the message.
+     * When tracking is enabled, the API adds the List-Unsubscribe and List-Unsubscribe-Post
+     * (one-click unsubscribe) headers; if you add your own List-Unsubscribe header, none of
+     * them is added and the one-click POST is up to you.
      *
-     * @param string $name
-     * @param string $value
+     * @param string $name  Header name (e.g. "X-My-Reference").
+     * @param string $value Header value.
      * @return $this
      */
     public function addCustomHeader(string $name, string $value): Message
@@ -130,9 +171,7 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Get the message format.
-     *
-     * @return string
+     * Get the message format (MESSAGE_FORMAT_HTML or MESSAGE_FORMAT_TXT).
      */
     public function getFormat(): string
     {
@@ -140,12 +179,10 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Set message format.
-     * Can be MESSAGE_FORMAT_HTML or MESSAGE_FORMAT_TEXT
+     * Set the message format: MESSAGE_FORMAT_HTML (default) or MESSAGE_FORMAT_TXT.
      *
-     * @param string $format
      * @return $this
-     * @throws Exception
+     * @throws Exception when the format is invalid
      */
     public function setFormat(string $format): Message
     {
@@ -158,8 +195,6 @@ class Message implements JsonSerializable
 
     /**
      * Get the HTML content of the message.
-     *
-     * @return string
      */
     public function getHtmlMessage(): string
     {
@@ -167,9 +202,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Set the HTML content of the message.
+     * Set the HTML content of the message. See the class description for the special links
+     * (#UNSUB#, #UNSUBALL#, #TRCKCONSENT#) and the data-notrack attribute.
      *
-     * @param string $htmlMessage
      * @return $this
      */
     public function setHtmlMessage(string $htmlMessage): Message
@@ -179,9 +214,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Get the list of Inline Attachements.
+     * Get the list of inline attachments.
      *
-     * @return InlineAttachment[]
+     * @return array<int, InlineAttachment>
      */
     public function getInlineAttachments(): array
     {
@@ -191,7 +226,7 @@ class Message implements JsonSerializable
     /**
      * Set these "InlineAttachment"s objects as the message inline attachments.
      *
-     * @param array $inlineAttachments
+     * @param array<int, InlineAttachment> $inlineAttachments
      * @return $this
      */
     public function setInlineAttachments(array $inlineAttachments): Message
@@ -201,9 +236,23 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Get the sender email address.
+     * Embeds a file (usually an image) in the message, to reference it in the HTML with src="cid:...".
      *
-     * @return string
+     * @param string $filePath      Path of the file.
+     * @param string|null $cid      Content ID (default: a unique ID; read it with getCID() on the returned list).
+     * @param string|null $fileName Name of the file (default: name of the file).
+     * @param string|null $fileType MIME type (default: detected).
+     * @return $this
+     * @throws Exception when the file doesn't exist or its type can't be detected
+     */
+    public function addInlineAttachment(string $filePath, ?string $cid = null, ?string $fileName = null, ?string $fileType = null): Message
+    {
+        $this->inlineAttachments[] = new InlineAttachment($filePath, $fileName, $fileType, $cid);
+        return $this;
+    }
+
+    /**
+     * Get the sender email address.
      */
     public function getSender(): string
     {
@@ -212,10 +261,9 @@ class Message implements JsonSerializable
 
     /**
      * Set the sender email address.
-     * Remember to register this address on your account before using it.
-     * You can also validate the address with the "SendersAPI" object.
+     * The address must be a validated sender of your account (see SendersAPI) or belong to
+     * an authenticated domain, otherwise the sending is refused.
      *
-     * @param string $sender
      * @return $this
      */
     public function setSender(string $sender): Message
@@ -225,9 +273,7 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Get the sender name.
-     *
-     * @return string
+     * Get the sender name ("" if not set).
      */
     public function getSenderName(): string
     {
@@ -235,9 +281,8 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Set the sender name (usually displayed before the sender email).
+     * Set the sender name, displayed before the sender address (optional).
      *
-     * @param string $senderName
      * @return $this
      */
     public function setSenderName(string $senderName): Message
@@ -248,8 +293,6 @@ class Message implements JsonSerializable
 
     /**
      * Get the message subject.
-     *
-     * @return string
      */
     public function getSubject(): string
     {
@@ -257,9 +300,8 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Set message subject.
+     * Set the message subject ({{Key}} merge fields are allowed).
      *
-     * @param string $subject
      * @return $this
      */
     public function setSubject(string $subject): Message
@@ -270,8 +312,6 @@ class Message implements JsonSerializable
 
     /**
      * Get the text content of the message.
-     *
-     * @return string
      */
     public function getTxtMessage(): string
     {
@@ -280,11 +320,10 @@ class Message implements JsonSerializable
 
     /**
      * Set the text content of the message.
-     * The text content is used when the format is text and as a fallback of HTML content when it can be
-     * displayed (very rare). If this case (HTML format) if you don't set the text content, it will be
-     * generated from HTML to improve delivrability.
+     * The text content is used when the format is MESSAGE_FORMAT_TXT, and as the alternative
+     * part of an HTML message. If you send HTML without text, the text part is generated from
+     * the HTML (better deliverability).
      *
-     * @param string $txtMessage
      * @return $this
      */
     public function setTxtMessage(string $txtMessage): Message
@@ -296,7 +335,7 @@ class Message implements JsonSerializable
     /**
      * Get the list of recipients (as an array of "Recipient"s objects).
      *
-     * @return Recipient[]
+     * @return array<int, Recipient>
      */
     public function getRecipients(): array
     {
@@ -306,7 +345,7 @@ class Message implements JsonSerializable
     /**
      * Use this array of "Recipient"s objects as recipients.
      *
-     * @param Recipient[] $recipients
+     * @param array<int, Recipient> $recipients
      * @return $this
      */
     public function setRecipients(array $recipients): Message
@@ -316,9 +355,8 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Add this "Recipient" object as a recipent.
+     * Add this "Recipient" object as a recipient. Each recipient receives its own email.
      *
-     * @param Recipient $recipient
      * @return $this
      */
     public function addRecipient(Recipient $recipient): Message
@@ -331,8 +369,6 @@ class Message implements JsonSerializable
      * Add this email as a recipient of the message.
      * "name" allows you to set the name (usually displayed next to the email address).
      *
-     * @param string $email
-     * @param string $name
      * @return $this
      */
     public function addRecipientEmail(string $email, string $name = ""): Message
@@ -345,9 +381,41 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Are duplicates allowed in the message ?
+     * ID of the contact list the message is sent to (null when sent to named recipients).
+     */
+    public function getListId(): ?int
+    {
+        return $this->listId;
+    }
+
+    /**
+     * Template of the display name of the contacts of the list ("" = address only).
+     */
+    public function getListNameTemplate(): string
+    {
+        return $this->listNameTemplate;
+    }
+
+    /**
+     * Sends the message to a contact list managed in OxiMailing (see ListsAPI) instead of
+     * named recipients. A message has either named recipients or a list: never both.
+     * The tracking consent of each contact is read from the list ("trackingConsent" field).
      *
-     * @return bool
+     * @param int|null $listId       ID of the list (null to go back to named recipients).
+     * @param string $nameTemplate   Template of the display name of each contact, built from the
+     *                               fields of the list, e.g. "{{FirstName}} {{LastName}}".
+     *                               "" (default): the address only.
+     * @return $this
+     */
+    public function setList(?int $listId, string $nameTemplate = ""): Message
+    {
+        $this->listId = $listId;
+        $this->listNameTemplate = $nameTemplate;
+        return $this;
+    }
+
+    /**
+     * Are duplicates allowed in the message ?
      */
     public function isAllowDuplicates(): bool
     {
@@ -355,9 +423,8 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Set it to true to allow duplicates
+     * Set it to true to allow duplicates (by default, an address appearing twice receives one email).
      *
-     * @param bool $allowDuplicates
      * @return $this
      */
     public function setAllowDuplicates(bool $allowDuplicates): Message
@@ -368,9 +435,6 @@ class Message implements JsonSerializable
 
     /**
      * Get the campaign name.
-     *  Campaign name allows you to group sendings.
-     *
-     * @return string
      */
     public function getCampaignName(): string
     {
@@ -378,10 +442,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Set the campaign name.
-     * Campaign name allows you to group sendings.
+     * Set the campaign name, to group your sendings: sendings of the same campaign made less
+     * than one hour apart share one SendingId (see setNewSending()) and one tracking report.
      *
-     * @param string $campaignName
      * @return $this
      */
     public function setCampaignName(string $campaignName): Message
@@ -391,9 +454,29 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Get the scheduled date and time
+     * True if this call must get its own SendingId (see setNewSending()).
+     */
+    public function isNewSending(): bool
+    {
+        return $this->newSending;
+    }
+
+    /**
+     * Forces a new SendingId for this call while keeping the same campaign name: this is how
+     * a campaign is split into several sendings that all report under one tracking campaign.
+     * By default (false), two sendings with the same campaign name made less than one hour
+     * apart are merged under one SendingId.
      *
-     * @return DateTime|null
+     * @return $this
+     */
+    public function setNewSending(bool $newSending): Message
+    {
+        $this->newSending = $newSending;
+        return $this;
+    }
+
+    /**
+     * Get the scheduled date and time (null = immediate sending).
      */
     public function getScheduledDateTime(): ?DateTime
     {
@@ -401,9 +484,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Set the date and time to send the message
+     * Schedules the sending: date and time at least 5 minutes in the future (null = send now).
+     * See SendAPI::getScheduled() and SendAPI::deleteScheduled().
      *
-     * @param DateTime|null $scheduledDateTime
      * @return $this
      */
     public function setScheduledDateTime(?DateTime $scheduledDateTime): Message
@@ -413,9 +496,7 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Get the tracking account used to track emails
-     *
-     * @return string
+     * Get the tracking account used to track emails ("" = default account).
      */
     public function getTrackingLogin(): string
     {
@@ -423,9 +504,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Set the tracking account used to track emails
+     * Set the tracking account (its ID, see TrackingAccountsAPI) used to track the emails
+     * and whose unsubscribe list filters the recipients. "" (default): the default account.
      *
-     * @param string $trackingLogin
      * @return $this
      */
     public function setTrackingLogin(string $trackingLogin): Message
@@ -435,9 +516,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Get the list of BCC
+     * Get the list of CC
      *
-     * @return string[]
+     * @return array<int, string>
      */
     public function getCc(): array
     {
@@ -445,7 +526,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     * @param string[] $cc Set these addresses as CC
+     * Set these addresses as CC (3 at most). Each CC receives a copy of every email of the sending.
+     *
+     * @param array<int, string> $cc
      * @return $this
      */
     public function setCc(array $cc): Message
@@ -455,7 +538,8 @@ class Message implements JsonSerializable
     }
 
     /**
-     * @param string $cc Add this mail to CC
+     * Add this address to CC (3 at most). It receives a copy of every email of the sending.
+     *
      * @return $this
      */
     public function addCc(string $cc): Message
@@ -467,7 +551,7 @@ class Message implements JsonSerializable
     /**
      * Get the list of Reply-To
      *
-     * @return string[]
+     * @return array<int, string>
      */
     public function getReplyTo(): array
     {
@@ -475,9 +559,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     *  Set these addresses as Reply-To
+     * Set these addresses as Reply-To (an address on the domain of the sender is recommended).
      *
-     * @param string[] $replyTo
+     * @param array<int, string> $replyTo
      * @return $this
      */
     public function setReplyTo(array $replyTo): Message
@@ -487,7 +571,8 @@ class Message implements JsonSerializable
     }
 
     /**
-     * @param string $replyTo Add this mail to reply-to
+     * Add this address to the Reply-To.
+     *
      * @return $this
      */
     public function addReplyTo(string $replyTo): Message
@@ -496,12 +581,10 @@ class Message implements JsonSerializable
         return $this;
     }
 
-
-
     /**
      * Get the list of BCC
      *
-     * @return string[]
+     * @return array<int, string>
      */
     public function getBcc(): array
     {
@@ -509,7 +592,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     * @param string[] $bcc Set a list of BCC
+     * Set these addresses as BCC (3 at most). Each BCC receives a copy of every email of the sending.
+     *
+     * @param array<int, string> $bcc
      * @return $this
      */
     public function setBcc(array $bcc): Message
@@ -519,7 +604,8 @@ class Message implements JsonSerializable
     }
 
     /**
-     * @param string $bcc Set these addresses as BCC
+     * Add this address to BCC (3 at most). It receives a copy of every email of the sending.
+     *
      * @return $this
      */
     public function addBcc(string $bcc): Message
@@ -529,7 +615,7 @@ class Message implements JsonSerializable
     }
 
     /**
-     * @return bool                 True if events on the message are tracked
+     * True if events on the message are tracked.
      */
     public function isTrackEmails(): bool
     {
@@ -537,7 +623,9 @@ class Message implements JsonSerializable
     }
 
     /**
-     * @param bool $trackEmails If you want to track events on the message
+     * Tracks opens, clicks, unsubscriptions and bounces (see TrackingAPI).
+     * Open tracking also depends on the consent of each recipient (Recipient::setTrackingConsent()).
+     *
      * @return $this
      */
     public function setTrackEmails(bool $trackEmails): Message
@@ -547,103 +635,154 @@ class Message implements JsonSerializable
     }
 
     /**
-     * Function used to serialize object
-     *
-     * @return array
+     * Whether the unsubscribe list is applied (null = default of the API: yes).
      */
-    public function jsonSerialize(): array
+    public function getUseBlacklist(): ?bool
     {
+        return $this->useBlacklist;
+    }
 
-        // Créer le tableau avec les données
-        $json = array();
+    /**
+     * Set to false to send to recipients of your unsubscribe list: for individual service
+     * messages only (invoices, registration confirmations, password resets), never for
+     * marketing messages. Bounces, red lists and the other filters still apply.
+     * Reserved to premium accounts (dedicated IP address): other accounts get an HTTP 403.
+     * null (default): the option is not sent and the unsubscribe list applies.
+     *
+     * @return $this
+     */
+    public function setUseBlacklist(?bool $useBlacklist): Message
+    {
+        $this->useBlacklist = $useBlacklist;
+        return $this;
+    }
 
-        // Ajouter les options
+    /**
+     * URL of your own tracking-consent page ("" = the page of the tracking server).
+     */
+    public function getTrackingConsentCustomLink(): string
+    {
+        return $this->trackingConsentCustomLink;
+    }
+
+    /**
+     * URL of your own page where recipients manage their consent to tracking, used for the
+     * #TRCKCONSENT# link of the HTML. It may contain merge fields, e.g.
+     * "https://www.example.com/consent?email={{email}}".
+     * When set, OxiMailing relies only on the consent you send (Recipient::setTrackingConsent()).
+     * When empty (default), the built-in page of the tracking server is used and OxiMailing
+     * remembers the choice of each recipient for your next sendings.
+     *
+     * @return $this
+     */
+    public function setTrackingConsentCustomLink(string $url): Message
+    {
+        $this->trackingConsentCustomLink = $url;
+        return $this;
+    }
+
+    /**
+     * JSON representation of the sending expected by POST /send.
+     *
+     * @return array<string, mixed>
+     * @throws Exception when an attachment can't be read
+     * @throws OxiMailingException when the message has both named recipients and a list
+     * @internal
+     */
+    public function toApiArray(): array
+    {
+        // Options
+        $options = [];
         if (!empty($this->trackingLogin)) {
-            $json["Options"]["TrackingAccountId"] = $this->trackingLogin;
+            $options["TrackingAccountId"] = $this->trackingLogin;
         }
         if (!empty($this->campaignName)) {
-            $json["Options"]["CampaignName"] = $this->campaignName;
+            $options["CampaignName"] = $this->campaignName;
         }
-        $json["Options"]["TrackEmails"] = $this->trackEmails;
-        $json["Options"]["AllowDuplicates"] = $this->allowDuplicates;
-
-        // Scheduled Date
+        $options["TrackEmails"] = $this->trackEmails;
+        $options["AllowDuplicates"] = $this->allowDuplicates;
+        if ($this->newSending) {
+            $options["NewSending"] = true;
+        }
+        if (!is_null($this->useBlacklist)) {
+            $options["UseBlacklist"] = $this->useBlacklist;
+        }
+        if ($this->trackingConsentCustomLink !== "") {
+            $options["TrackingConsentCustomLink"] = $this->trackingConsentCustomLink;
+        }
         if (!is_null($this->scheduledDateTime)) {
-            $json["Options"]["ScheduledDateTime"] = $this->scheduledDateTime->format(DateTimeInterface::RFC3339);
+            $options["ScheduledDateTime"] = $this->scheduledDateTime->format(DateTimeInterface::RFC3339);
         }
-
-        // Les CC et BCC
         if (!empty($this->cc)) {
-            $json["Options"]["CC"] = implode(";", $this->cc);
+            $options["CC"] = implode(";", $this->cc);
         }
         if (!empty($this->bcc)) {
-            $json["Options"]["BCC"] = implode(";", $this->bcc);
+            $options["BCC"] = implode(";", $this->bcc);
         }
+        $json = ["Options" => $options];
 
-        // Ajouter le message
-        $json["Message"] = [
-            "From" => $this->getSender(),
-            "FromName" => $this->getSenderName(),
-            "Format" => $this->getFormat(),
-            "HTML" => $this->getHtmlMessage(),
-            "Text" => $this->getTxtMessage(),
-            "Subject" => $this->getSubject(),
+        // Message
+        $message = [
+            "From" => $this->sender,
+            "Format" => $this->format,
+            "HTML" => $this->htmlMessage,
+            "Text" => $this->txtMessage,
+            "Subject" => $this->subject,
         ];
-
-        //Reply-To
+        if ($this->senderName !== "") {
+            $message["FromName"] = $this->senderName;
+        }
         if (!empty($this->replyTo)) {
-            $json["Message"]["ReplyTo"] = implode(";", $this->replyTo);
+            $message["ReplyTo"] = implode(";", $this->replyTo);
         }
-
-
-        // Headers
-        $json["Message"]["Headers"] = array();
-        foreach ($this->getCustomHeaders() as $header) {
-            $json["Message"]["Headers"][] = ["Name" => $header->getName(), "Value" => $header->getValue()];
-        }
-
-        // Attachments
-        $json["Message"]["Attachments"] = array();
-        foreach ($this->getAttachments() as $attachment) {
-
-            $b64 = base64_encode(file_get_contents($attachment->getFilePath()));
-            $json["Message"]["Attachments"][] = [
-                "ContentType" => $attachment->getFileType(),
-                "FileName" => $attachment->getFileName(),
-                "B64Content" => $b64
-            ];
-
-        }
-
-        // Attachments
-        $json["Message"]["InlineAttachments"] = array();
-        foreach ($this->getInlineAttachments() as $attachment) {
-
-            $b64 = base64_encode(file_get_contents($attachment->getFilePath()));
-            $json["Message"]["InlineAttachments"][] = [
-                "ContentType" => $attachment->getFileType(),
-                "FileName" => $attachment->getFileName(),
-                "CID" => $attachment->getCID(),
-                "B64Content" => $b64
-            ];
-
-        }
-
-        // Recipients
-        $json["Recipients"] = array();
-        foreach ($this->recipients as $recipient) {
-
-            $r["Email"] = $recipient->getEmail();
-            if (!empty($recipient->getName())) {
-                $r["Name"] = $recipient->getName();
+        if (!empty($this->customHeaders)) {
+            $message["Headers"] = [];
+            foreach ($this->customHeaders as $header) {
+                $message["Headers"][] = ["Name" => $header->getName(), "Value" => $header->getValue()];
             }
-            if (!empty($recipient->getMetaData())) $r["MetaData"] = $recipient->getMetaData();
-            if (!empty($recipient->getToken())) $r["Token"] = $recipient->getToken();
-            $json["Recipients"][] = $r;
+        }
+        if (!empty($this->attachments)) {
+            $message["Attachments"] = [];
+            foreach ($this->attachments as $attachment) {
+                $message["Attachments"][] = $attachment->toApiArray();
+            }
+        }
+        if (!empty($this->inlineAttachments)) {
+            $message["InlineAttachments"] = [];
+            foreach ($this->inlineAttachments as $attachment) {
+                $message["InlineAttachments"][] = $attachment->toApiArray();
+            }
+        }
+        $json["Message"] = $message;
 
+        // Recipients: named recipients OR a list
+        if (!is_null($this->listId)) {
+            if (!empty($this->recipients)) {
+                throw new OxiMailingException("A message is sent either to named recipients or to a list, not both.");
+            }
+            $list = ["ListId" => $this->listId];
+            if ($this->listNameTemplate !== "") {
+                $list["Name"] = $this->listNameTemplate;
+            }
+            $json["List"] = $list;
+        } else {
+            $json["Recipients"] = [];
+            foreach ($this->recipients as $recipient) {
+                $json["Recipients"][] = $recipient->toApiArray();
+            }
         }
 
         return $json;
+    }
 
+    /**
+     * Function used to serialize object (json_encode($message) gives the body of POST /send).
+     *
+     * @return array<string, mixed>
+     * @throws Exception
+     */
+    public function jsonSerialize(): array
+    {
+        return $this->toApiArray();
     }
 }

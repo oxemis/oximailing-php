@@ -1,46 +1,39 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Oxemis\OxiMailing\Objects;
 
+/**
+ * A custom header added to a message (Message::addCustomHeader()).
+ */
 class Header
 {
-
     /** @var string header name */
-    private string $name;
+    private string $name = "";
 
     /** @var string header value */
-    private string $value;
+    private string $value = "";
 
-    /**
-     * @return string
-     */
+    /** Header name (usually starting with "X-"). */
     public function getName(): string
     {
         return $this->name;
     }
 
-    /**
-     * @param string $name
-     */
     public function setName(string $name): void
     {
         $this->name = $name;
     }
 
-    /**
-     * @return string
-     */
+    /** Header value. */
     public function getValue(): string
     {
         return $this->value;
     }
 
-    /**
-     * @param string $value
-     */
     public function setValue(string $value): void
     {
         $this->value = $value;
     }
-
 }
